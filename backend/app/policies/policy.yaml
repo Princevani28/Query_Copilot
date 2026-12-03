@@ -1,0 +1,40 @@
+# QueryCopilot governance policy. Loaded at startup; its version is written to every audit record.
+version: "1.2.0"
+
+limits:
+  max_rows: 1000            # LIMIT is injected / lowered to this value
+  max_query_chars: 4000
+  max_select_nodes: 6       # complexity cap (subqueries/CTEs)
+  max_joins: 5
+  allow_set_operations: false   # blocks UNION / INTERSECT / EXCEPT (UNION-based exfiltration)
+
+python:
+  max_lines: 120
+  # Connected DB mode uses this allow-list; General mode permits imports except explicitly blocked modules.
+  allowed_imports: [pandas, numpy, sqlalchemy, datetime, typing, json, math, decimal, collections, re, statistics, itertools, functools]
+
+# General mode generation uses user-described schemas; SQL preview never executes statements.
+# Allowed statement types: select, insert, update, delete, create. DROP/ALTER/TRUNCATE/GRANT/COPY etc. are ALWAYS blocked.
+general:
+  allowed_statements: [select]
+  max_query_chars: 8000
+  max_schema_hint_chars: 4000
+  allow_local_file_reads: true   # pandas.read_csv("data.csv"); URLs / network are always blocked
+
+# "tables" is either "*" (all tables/columns) or a map table -> "*" | [columns]
+# "row_filters" are SQL predicates AND-ed into every SELECT that touches the table.
+roles:
+  admin:
+    tables: "*"
+  analyst:
+    tables:
+      customers: [id, name, country, signup_date]   # email is PII -> not exposed
+      products: "*"
+      orders: "*"
+      order_items: "*"
+  viewer:
+    tables:
+      products: "*"
+      orders: [id, customer_id, order_date, status, total_amount]
+    row_filters:
+      orders: "status <> 'cancelled'"

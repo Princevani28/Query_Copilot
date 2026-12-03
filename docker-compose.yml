@@ -1,0 +1,123 @@
+# One command:  docker compose up --build   ->  UI http://localhost:3000   API docs http://localhost:8000/docs
+name: querycopilot
+
+x-backend-env: &backend-env
+  ENV: ${ENV:-dev}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  APP_DATABASE_URL: postgresql+asyncpg://qc_app:${APP_DB_PASSWORD:-qcapp_change_me}@postgres:5432/querycopilot
+  TARGET_DATABASE_URL: postgresql+asyncpg://qc_readonly:${RO_DB_PASSWORD:-qcro_change_me}@postgres:5432/sales
+  CHECKPOINT_DSN: postgresql://qc_app:${APP_DB_PASSWORD:-qcapp_change_me}@postgres:5432/querycopilot
+  CHECKPOINTER: ${CHECKPOINTER:-memory}
+  REDIS_URL: redis://redis:6379/0
+  JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-dev-only-change-me}
+  JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+  SEED_DEMO_USERS: ${SEED_DEMO_USERS:-true}
+  DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-ChangeMe123}
+  RATE_LIMIT_USER_PER_MIN: ${RATE_LIMIT_USER_PER_MIN:-30}
+  RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT_IP_PER_MIN:-60}
+  LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+  HF_TOKEN: ${HF_TOKEN:-}
+  HF_MODEL: ${HF_MODEL:-Qwen/Qwen2.5-Coder-32B-Instruct}
+  HF_BASE_URL: ${HF_BASE_URL:-}
+  LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-30}
+  MAX_INPUT_CHARS: ${MAX_INPUT_CHARS:-1000}
+  MAX_RETRIES: ${MAX_RETRIES:-2}
+  DRY_RUN_ENABLED: ${DRY_RUN_ENABLED:-false}
+  INJECTION_CLASSIFIER_ENABLED: ${INJECTION_CLASSIFIER_ENABLED:-false}
+  AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+  WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-base}
+  WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+  WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+  WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
+  WHISPER_VAD_FILTER: ${WHISPER_VAD_FILTER:-true}
+  MAX_AUDIO_MB: ${MAX_AUDIO_MB:-10}
+  MAX_AUDIO_SECONDS: ${MAX_AUDIO_SECONDS:-60}
+  CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
+  TRUST_PROXY_HEADERS: "true"   # backend sits behind the nginx container
+  PYTHON_RUNNER_URL: http://python-runner:8080
+  PYTHON_RUNNER_API_KEY: ${PYTHON_RUNNER_API_KEY:-dev-only-runner-key-change-me-dev-only}
+  PYTHON_EXECUTION_TIMEOUT_S: ${PYTHON_EXECUTION_TIMEOUT_S:-8}
+
+services:
+  postgres:
+    build: ./infra/postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pgadmin_change_me}
+      POSTGRES_DB: postgres
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-qcapp_change_me}
+      RO_DB_PASSWORD: ${RO_DB_PASSWORD:-qcro_change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Healthy only after init.sh finished (seed loaded AND read-only grants applied), not merely "server is up".
+      test: ["CMD-SHELL", "psql -U postgres -d sales -tAc \"select has_table_privilege('qc_readonly','customers','SELECT')\" | grep -q t"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      args:
+        INSTALL_ML: ${INSTALL_ML:-false}
+    environment: *backend-env
+    volumes:
+      - hfcache:/models        # Whisper / HF model cache (survives rebuilds)
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      python-runner: { condition: service_healthy }
+    ports: ["${BACKEND_PORT:-8000}:8000"]
+    networks: [default, python-execution]
+    restart: unless-stopped
+
+  python-runner:
+    build: ./backend/python_runner
+    image: querycopilot-python-runner:latest
+    environment:
+      PYTHON_RUNNER_API_KEY: ${PYTHON_RUNNER_API_KEY:-dev-only-runner-key-change-me-dev-only}
+      PYTHON_EXECUTION_TIMEOUT_S: ${PYTHON_EXECUTION_TIMEOUT_S:-8}
+      RUNNER_IMAGE: querycopilot-python-runner:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [python-execution]
+    ports: ["127.0.0.1:8081:8080"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend: { condition: service_healthy }
+    ports: ["${FRONTEND_PORT:-3000}:80"]
+    restart: unless-stopped
+
+networks:
+  python-execution:
+    internal: true
+
+volumes:
+  pgdata:
+  redisdata:
+  hfcache:

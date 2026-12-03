@@ -1,0 +1,20 @@
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101", "S608", "E501", "B008", "UP037", "UP006", "UP035", "S105", "S106", "I001", "S110"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B"]
+[tool.black]
+line-length = 130
+target-version = ["py311"]
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = false
+check_untyped_defs = true
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
